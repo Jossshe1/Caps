@@ -1,6 +1,6 @@
 import { X, Share2, Users } from 'lucide-react';
 import { useState, useEffect } from 'react';
-import { documentShareAPI } from '../../services/api';
+import { documentShareAPI, documentShareApprovalAPI } from '../../services/api';
 
 export default function ShareDocumentModal({ 
   show, 
@@ -20,6 +20,7 @@ export default function ShareDocumentModal({
   const [shareMap, setShareMap] = useState({}); // Map of userId -> share_id for easy deletion
   const [shareScope, setShareScope] = useState('users');
   const [selectedOrgIds, setSelectedOrgIds] = useState([]);
+  const [forApproval, setForApproval] = useState(false);
 
   // Fetch existing shares for this document
   useEffect(() => {
@@ -50,10 +51,12 @@ export default function ShareDocumentModal({
 
   if (!show || !document) return null;
 
-  // Allow sharing across all organization units; exclude current user.
-  const availableUsers = allUsers.filter(user => 
-    user.user_index !== currentUser.user_index
-  );
+  // Only allow sharing with users in the same department (organization); exclude current user.
+  const currentUserOrgId = currentUser?.org || currentUser?.org_id;
+  const availableUsers = allUsers.filter(user => {
+    const userOrgId = user?.org || user?.org_id;
+    return user.user_index !== currentUser.user_index && userOrgId === currentUserOrgId;
+  });
   
   // Filter based on search
   const filteredUsers = availableUsers.filter(user => {
@@ -66,6 +69,12 @@ export default function ShareDocumentModal({
            username.includes(searchLower) || 
            email.includes(searchLower);
   });
+
+  const effectiveSelectedUsers = shareScope === 'users'
+    ? selectedUsers
+    : availableUsers
+        .filter((user) => selectedOrgIds.includes(String(user.org)))
+        .map((user) => user.user_index);
 
   const flattenedOrgUnits = (() => {
     const units = [];
@@ -87,11 +96,8 @@ export default function ShareDocumentModal({
     return units;
   })();
 
-  const effectiveSelectedUsers = shareScope === 'users'
-    ? selectedUsers
-    : availableUsers
-        .filter((user) => selectedOrgIds.includes(String(user.org)))
-        .map((user) => user.user_index);
+  // Check if current user is admin
+  const isCurrentUserAdmin = currentUser?.role_type === 'admin' || currentUser?.role === 'admin' || String(currentUser?.role || '').toLowerCase() === 'admin';
 
   const handleToggleOrg = (orgId) => {
     const normalized = String(orgId);
@@ -111,6 +117,42 @@ export default function ShareDocumentModal({
   const handleShare = async () => {
     setIsLoading(true);
     try {
+      // If for approval, submit to approval endpoint
+      if (forApproval) {
+        // Find admin(s) in the same organization
+        const orgAdmins = allUsers.filter(user => {
+          const userOrgId = user?.org || user?.org_id;
+          const isAdmin = user?.role_type === 'admin' || user?.role === 'admin' || String(user?.role || '').toLowerCase() === 'admin';
+          return isAdmin && userOrgId === currentUserOrgId;
+        });
+
+        if (orgAdmins.length === 0) {
+          alert('No admin found in your organization to send the approval request to.');
+          setIsLoading(false);
+          return;
+        }
+
+        // Submit approval request(s) to each org admin
+        const approvalPromises = orgAdmins.map(admin => {
+          return documentShareApprovalAPI.create({
+            doc: document.doc_id || document.id,
+            shared_to_user: admin.user_index,
+            share_msg: shareMessage || ''
+          });
+        });
+        
+        await Promise.all(approvalPromises);
+        const adminNames = orgAdmins.map(a => a.first_name && a.last_name ? `${a.first_name} ${a.last_name}` : a.user_id).join(', ');
+        alert(`Share request sent to ${adminNames} for approval!`);
+        
+        setForApproval(false);
+        setSelectedUsers([]);
+        setShareMessage('');
+        setSearchQuery('');
+        onClose();
+        return;
+      }
+      
       // Determine who to unshare with (were shared before, not selected now)
       const usersToUnshare = currentlySharedWith.filter(userId => !effectiveSelectedUsers.includes(userId));
       
@@ -158,6 +200,7 @@ export default function ShareDocumentModal({
       setShareMessage('');
       setSearchQuery('');
       setSelectedOrgIds([]);
+      setForApproval(false);
       setCurrentlySharedWith([]);
       setShareMap({});
       onClose();
@@ -199,59 +242,85 @@ export default function ShareDocumentModal({
             />
           </div>
 
-          {/* User Search */}
+          {/* For Approval Checkbox */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              Share Target
-            </label>
-            <div className="grid grid-cols-2 gap-2 mb-3">
-              <button
-                onClick={() => setShareScope('users')}
-                className={`px-3 py-2 rounded-lg border text-sm font-medium ${shareScope === 'users' ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-gray-200 text-gray-700'}`}
-              >
-                Users
-              </button>
-              <button
-                onClick={() => setShareScope('organization')}
-                className={`px-3 py-2 rounded-lg border text-sm font-medium ${shareScope === 'organization' ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-gray-200 text-gray-700'}`}
-              >
-                Organization Units
-              </button>
-            </div>
-
-            {shareScope === 'organization' && (
-              <div className="mb-3 p-3 border border-gray-200 rounded-lg bg-gray-50">
-                <p className="text-sm text-gray-700 mb-2">
-                  Select organization units that should receive this file.
-                </p>
-                <div className="max-h-40 overflow-y-auto border border-gray-200 rounded-lg bg-white divide-y divide-gray-100">
-                  {flattenedOrgUnits.length === 0 ? (
-                    <p className="p-3 text-sm text-gray-500">No organization units found.</p>
-                  ) : (
-                    flattenedOrgUnits.map((org) => (
-                      <label key={org.id} className="flex items-center gap-2 p-2 text-sm hover:bg-gray-50 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedOrgIds.includes(String(org.id))}
-                          onChange={() => handleToggleOrg(org.id)}
-                          className="w-4 h-4 text-blue-600 border-gray-300 rounded"
-                          disabled={isLoading}
-                        />
-                        <span className="text-gray-800">{org.name}</span>
-                        {org.code && <span className="text-xs text-gray-500">({org.code})</span>}
-                      </label>
-                    ))
-                  )}
-                </div>
-                <p className="text-xs text-gray-600 mt-2">Recipients: {effectiveSelectedUsers.length}</p>
+            <label className="flex items-center gap-3 p-3 border border-gray-200 rounded-lg bg-gray-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={forApproval}
+                onChange={(e) => setForApproval(e.target.checked)}
+                className="w-5 h-5 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
+              />
+              <div>
+                <p className="font-medium text-gray-800">For Approval</p>
+                <p className="text-xs text-gray-600">Send to your organization admin for approval before sharing</p>
               </div>
-            )}
+            </label>
+          </div>
 
-            {shareScope === 'users' && (
-              <>
+          {forApproval ? (
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+              <p className="text-sm text-blue-800">
+                ✓ This document will be sent to your organization admin for approval. Once approved, it will be shared with the recipients you specify.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* User Search */}
+              <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Select Users to Share With ({selectedUsers.length} selected)
+                  Share Target
                 </label>
+                {isCurrentUserAdmin && (
+                  <div className="grid grid-cols-2 gap-2 mb-3">
+                    <button
+                      onClick={() => setShareScope('users')}
+                      className={`px-3 py-2 rounded-lg border text-sm font-medium ${shareScope === 'users' ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-gray-200 text-gray-700'}`}
+                    >
+                      Users
+                    </button>
+                    <button
+                      onClick={() => setShareScope('organization')}
+                      className={`px-3 py-2 rounded-lg border text-sm font-medium ${shareScope === 'organization' ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-gray-200 text-gray-700'}`}
+                    >
+                      Organization Units
+                    </button>
+                  </div>
+                )}
+
+                {shareScope === 'organization' && isCurrentUserAdmin && (
+                  <div className="mb-3 p-3 border border-gray-200 rounded-lg bg-gray-50">
+                    <p className="text-sm text-gray-700 mb-2">
+                      Select organization units that should receive this file.
+                    </p>
+                    <div className="max-h-40 overflow-y-auto border border-gray-200 rounded-lg bg-white divide-y divide-gray-100">
+                      {flattenedOrgUnits.length === 0 ? (
+                        <p className="p-3 text-sm text-gray-500">No organization units found.</p>
+                      ) : (
+                        flattenedOrgUnits.map((org) => (
+                          <label key={org.id} className="flex items-center gap-2 p-2 text-sm hover:bg-gray-50 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedOrgIds.includes(String(org.id))}
+                              onChange={() => handleToggleOrg(org.id)}
+                              className="w-4 h-4 text-blue-600 border-gray-300 rounded"
+                              disabled={isLoading}
+                            />
+                            <span className="text-gray-800">{org.name}</span>
+                            {org.code && <span className="text-xs text-gray-500">({org.code})</span>}
+                          </label>
+                        ))
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-600 mt-2">Recipients: {effectiveSelectedUsers.length}</p>
+                  </div>
+                )}
+
+                {(shareScope === 'users' || !isCurrentUserAdmin) && (
+                  <>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Select Users to Share With ({selectedUsers.length} selected)
+                    </label>
             <div className="relative mb-3">
               <input
                 type="text"
@@ -310,12 +379,14 @@ export default function ShareDocumentModal({
                 </div>
               )}
             </div>
-              </>
-            )}
-          </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
 
-          {/* Selected Users Summary */}
-          {effectiveSelectedUsers.length > 0 && (
+          {/* Selected Users Summary - only show when not forApproval */}
+          {!forApproval && effectiveSelectedUsers.length > 0 && (
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
               <p className="text-sm font-medium text-blue-800 mb-2">
                 Sharing with {effectiveSelectedUsers.length} user{effectiveSelectedUsers.length > 1 ? 's' : ''}:
@@ -352,7 +423,7 @@ export default function ShareDocumentModal({
           </button>
           <button
             onClick={handleShare}
-            disabled={isLoading || (effectiveSelectedUsers.length === 0 && currentlySharedWith.length === 0)}
+            disabled={isLoading || (!forApproval && (effectiveSelectedUsers.length === 0 && currentlySharedWith.length === 0))}
             className="flex-1 px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             <Share2 className="w-4 h-4" />

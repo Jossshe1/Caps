@@ -702,6 +702,67 @@ export const documentShareAPI = {
   },
 };
 
+// Document Share Approval API
+export const documentShareApprovalAPI = {
+  // Get all pending approvals
+  getAll: async () => {
+    const response = await fetchWithAuth(`${API_BASE_URL}/api/document-share-approvals/`);
+    if (!response.ok) {
+      throw new Error('Failed to fetch share approvals');
+    }
+    return await response.json();
+  },
+
+  // Create a new share approval request
+  create: async (data) => {
+    const response = await fetchWithAuth(`${API_BASE_URL}/api/document-share-approvals/`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || 'Failed to create share approval request');
+    }
+    return await response.json();
+  },
+
+  // Approve a share request
+  approve: async (approvalId, note = '') => {
+    const response = await fetchWithAuth(`${API_BASE_URL}/api/document-share-approvals/${approvalId}/approve/`, {
+      method: 'POST',
+      body: JSON.stringify({ approval_note: note }),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || 'Failed to approve share');
+    }
+    return await response.json();
+  },
+
+  // Disapprove a share request
+  disapprove: async (approvalId, note = '') => {
+    const response = await fetchWithAuth(`${API_BASE_URL}/api/document-share-approvals/${approvalId}/disapprove/`, {
+      method: 'POST',
+      body: JSON.stringify({ approval_note: note }),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || 'Failed to disapprove share');
+    }
+    return await response.json();
+  },
+
+  // Delete a share approval request
+  delete: async (approvalId) => {
+    const response = await fetchWithAuth(`${API_BASE_URL}/api/document-share-approvals/${approvalId}/`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error('Failed to delete share approval request');
+    }
+  },
+};
+
 // Folder Share API
 export const folderShareAPI = {
   // Contract (org-based):

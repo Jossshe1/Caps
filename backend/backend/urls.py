@@ -19,7 +19,7 @@ from authenticator.views import (
     UserCreationRequestViewSet,
     UserRegistrationRequestView
 )
-from documents.views import DocumentViewSet, DocumentShareViewSet, OcrDataViewSet, FolderViewSet, FolderShareViewSet, CategoryViewSet
+from documents.views import DocumentViewSet, DocumentShareViewSet, DocumentShareApprovalViewSet, OcrDataViewSet, FolderViewSet, FolderShareViewSet, CategoryViewSet
 from monitoring.views import AuditLogViewSet, NotificationViewSet
 from system_config.views import SystemThemeViewSet
 
@@ -33,6 +33,7 @@ router.register(r'folders', FolderViewSet, basename='folder')
 router.register(r'folder-shares', FolderShareViewSet, basename='folder-share')
 router.register(r'documents', DocumentViewSet, basename='document')
 router.register(r'document-shares', DocumentShareViewSet, basename='document-share')
+router.register(r'document-share-approvals', DocumentShareApprovalViewSet, basename='document-share-approval')
 router.register(r'categories', CategoryViewSet, basename='category')
 router.register(r'ocr-data', OcrDataViewSet, basename='ocr-data')
 router.register(r'audit-logs', AuditLogViewSet, basename='audit-log')

@@ -121,6 +121,57 @@ export default function DocumentViewerModal({ show, document, onClose, onPrint, 
                         <p className="text-xs text-gray-500 mt-2">Created: {document.createdAt}</p>
                       </div>
 
+                      {/* Document Metadata */}
+                      <div className="mb-8">
+                        <h2 className="text-xl font-bold text-gray-900 mb-4 pb-2 border-b border-gray-400">Document Information</h2>
+                        <div className="space-y-3">
+                          {document.doc_name && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">Document Name:</span>
+                              <span className="text-gray-900">{document.doc_name}</span>
+                            </div>
+                          )}
+                          {document.format && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">File Type:</span>
+                              <span className="text-gray-900">{document.format?.toUpperCase()}</span>
+                            </div>
+                          )}
+                          {document.file_size && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">File Size:</span>
+                              <span className="text-gray-900">{document.file_size}</span>
+                            </div>
+                          )}
+                          {document.uploaded_by_user && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">Created By:</span>
+                              <span className="text-gray-900">
+                                {document.uploaded_by_user.first_name} {document.uploaded_by_user.last_name}
+                              </span>
+                            </div>
+                          )}
+                          {document.category_name && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">Category:</span>
+                              <span className="text-gray-900">{document.category_name}</span>
+                            </div>
+                          )}
+                          {document.folder_name && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">Folder:</span>
+                              <span className="text-gray-900">{document.folder_name}</span>
+                            </div>
+                          )}
+                          {document.status && (
+                            <div className="flex">
+                              <span className="font-semibold text-gray-700 w-48">Status:</span>
+                              <span className="text-gray-900">{document.status}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
                       {document.personalInfo && Object.keys(document.personalInfo).some(key => document.personalInfo[key]) && (
                         <div className="mb-8">
                           <h2 className="text-xl font-bold text-gray-900 mb-4 pb-2 border-b border-gray-400">Personal Information</h2>

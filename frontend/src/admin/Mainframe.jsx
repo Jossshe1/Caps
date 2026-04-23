@@ -8,6 +8,7 @@ import AdminDashboard from './component/AdminDashboard';
 import AdminUserManagement from './component/AdminUserManagement';
 import AdminDocuments from './component/AdminDocuments';
 import AdminLogAudits from './component/AdminLogAudits';
+import AdminShareApprovals from './component/AdminShareApprovals';
 import ErrorBoundary from './component/ErrorBoundary';
 import OrgUnitModal from './component/OrgUnitModal';
 import OrgUnitUsersView from './component/OrgUnitUsersView';
@@ -64,6 +65,7 @@ export default function Mainframe({
     'users': '/admin/user-profiles',
     'all-documents': '/admin/generate-reports',
     'org-shares': '/admin/file-sharing',
+    'share-approvals': '/admin/share-approvals',
     'categories': '/admin/categories',
     'recycle-bin': '/admin/recycle-bin',
     'logs': '/admin/audit-logs'
@@ -774,6 +776,7 @@ const [viewingDocument, setViewingDocument] = useState(null);
       children: [
         { id: 'my-files', label: adminFilesLabel, icon: null },
         { id: 'org-shares', label: 'File Sharing', icon: null },
+        { id: 'share-approvals', label: 'Share Approvals', icon: null },
         { id: 'categories', label: 'Categories', icon: null },
         { id: 'recycle-bin', label: 'Recycle Bin', icon: null },
       ],
@@ -2940,7 +2943,15 @@ const closeAdminOCRModal = () => {
           sidebarOpen={sidebarOpen}
           setSidebarOpen={setSidebarOpen}
           Notifications={Notifications}
-          onNotificationNavigate={() => setActiveSection('org-shares')}
+          onNotificationNavigate={(notification) => {
+            // Check if this is an approval request notification
+            const message = notification?.message || '';
+            if (message.includes('requested approval') || message.includes('awaiting') || message.includes('approved share')) {
+              setActiveSection('share-approvals');
+            } else {
+              setActiveSection('org-shares');
+            }
+          }}
         />
 
         <div className="flex-1 overflow-auto p-6">
@@ -3115,6 +3126,12 @@ const closeAdminOCRModal = () => {
                 getActions={getActions}
                 getFilteredLogs={getFilteredLogs}
               />
+            </ErrorBoundary>
+          )}
+
+          {activeSection === 'share-approvals' && (
+            <ErrorBoundary>
+              <AdminShareApprovals />
             </ErrorBoundary>
           )}
         </div>

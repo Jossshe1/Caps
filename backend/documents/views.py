@@ -10,8 +10,8 @@ from os.path import splitext
 import zipfile
 import xml.etree.ElementTree as ET
 import io
-from .models import Document, DocumentShare, OcrData, Folder, FolderShare, Category, DocumentCategory, DocumentArchive, FolderArchive
-from .serializers import DocumentSerializer, DocumentShareSerializer, OcrDataSerializer, FolderSerializer, FolderShareSerializer, CategorySerializer
+from .models import Document, DocumentShare, DocumentShareApproval, OcrData, Folder, FolderShare, Category, DocumentCategory, DocumentArchive, FolderArchive
+from .serializers import DocumentSerializer, DocumentShareSerializer, DocumentShareApprovalSerializer, OcrDataSerializer, FolderSerializer, FolderShareSerializer, CategorySerializer
 from .permissions import IsOrgMember, CanAccessFolder, CanAccessDocument, CanEditDocument, CanShareFolder, CanAccessDocumentShare
 from monitoring.models import AuditLog
 from authenticator.models import CustomUser
@@ -838,8 +838,13 @@ class DocumentViewSet(viewsets.ModelViewSet):
             Q(folder__org_shares__shared_with_org=user.org)
         )
         
-        # Combine all three querysets
-        return (docs_by_org | docs_in_org_folders | docs_in_shared_folders).filter(is_archived=False, is_deleted=False).distinct()
+        # Get documents directly shared with this user
+        docs_shared_with_user = Document.objects.filter(
+            documentshare__shared_to_user=user
+        )
+        
+        # Combine all querysets
+        return (docs_by_org | docs_in_org_folders | docs_in_shared_folders | docs_shared_with_user).filter(is_archived=False, is_deleted=False).distinct()
     
     def perform_create(self, serializer):
         folder = serializer.validated_data.get('folder')
@@ -1270,6 +1275,23 @@ class DocumentShareViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         """Create document share and log the action"""
         try:
+            # Validate that the shared_to_user is in the same department (organization) as the current user
+            shared_to_user_id = request.data.get('shared_to_user')
+            if not shared_to_user_id:
+                return Response({'detail': 'shared_to_user is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            try:
+                shared_to_user = CustomUser.objects.get(pk=shared_to_user_id)
+            except CustomUser.DoesNotExist:
+                return Response({'detail': 'Target user not found.'}, status=status.HTTP_404_NOT_FOUND)
+            
+            # Check if the target user is in the same department (organization)
+            current_user_org_id = getattr(request.user, 'org_id', None)
+            target_user_org_id = getattr(shared_to_user, 'org_id', None)
+            
+            if current_user_org_id != target_user_org_id:
+                raise PermissionDenied('You can only share documents with users in your own department.')
+            
             response = super().create(request, *args, **kwargs)
 
             # Notify the target user about the direct document share.
@@ -1339,6 +1361,267 @@ class DocumentShareViewSet(viewsets.ModelViewSet):
                 user_index=request.user,
                 audit_action='Revoke Document Share',
                 audit_desc=f"Failed to revoke document share: {str(e)}",
+                audit_status='Failed'
+            )
+            raise
+
+
+class DocumentShareApprovalViewSet(viewsets.ModelViewSet):
+    serializer_class = DocumentShareApprovalSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        """Get approvals pending for the current user or their org"""
+        user = self.request.user
+        if getattr(user, 'role_type', None) == 'admin' and getattr(user, 'org_id', None) is not None:
+            from django.db.models import Q
+            return DocumentShareApproval.objects.filter(
+                Q(current_approver=user) |
+                Q(current_approver_org=user.org)
+            ).order_by('-created_at').distinct()
+        
+        return DocumentShareApproval.objects.filter(current_approver=user).order_by('-created_at')
+    
+    def create(self, request, *args, **kwargs):
+        """Create a new document share approval request"""
+        try:
+            from monitoring.models import Notification
+            
+            # Get data from request
+            doc_id = request.data.get('doc')
+            shared_to_user_id = request.data.get('shared_to_user')
+            share_msg = request.data.get('share_msg', '')
+            
+            # Validate required fields
+            if not doc_id or not shared_to_user_id:
+                return Response({'detail': 'doc and shared_to_user are required.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            # Get the document
+            try:
+                doc = Document.objects.get(doc_id=doc_id) if isinstance(doc_id, int) or doc_id.isdigit() else Document.objects.get(id=doc_id)
+            except Document.DoesNotExist:
+                return Response({'detail': f'Document with id {doc_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+            
+            # Get the shared_to_user
+            try:
+                shared_to_user = CustomUser.objects.get(user_index=shared_to_user_id)
+            except CustomUser.DoesNotExist:
+                return Response({'detail': f'User with id {shared_to_user_id} not found.'}, status=status.HTTP_404_NOT_FOUND)
+            
+            # Get current user's org
+            current_user_org = request.user.org
+            if not current_user_org:
+                return Response({'detail': 'You must belong to an organization to send share requests.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            # Create the approval request with current user as shared_by_user and org admin as current_approver
+            approval = DocumentShareApproval.objects.create(
+                doc=doc,
+                shared_by_user=request.user,
+                shared_to_user=shared_to_user,
+                share_msg=share_msg,
+                current_approver_org=current_user_org,
+                approval_status='pending'
+            )
+            
+            # Create notifications for all org admins
+            org_admins = CustomUser.objects.filter(org=current_user_org, role_type='admin')
+            requester_name = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.user_id
+            for admin in org_admins:
+                Notification.objects.create(
+                    recipient_user=admin,
+                    actor_user=request.user,
+                    doc=doc,
+                    notif_msg=f"{requester_name} requested approval to share '{doc.doc_name}'",
+                    is_read=False
+                )
+            
+            # Log the action
+            AuditLog.objects.create(
+                user_index=request.user,
+                audit_action='Create Document Share Approval',
+                audit_desc=f"Sent document '{doc.doc_name}' for approval",
+                audit_status='Success'
+            )
+            
+            return Response(DocumentShareApprovalSerializer(approval).data, status=status.HTTP_201_CREATED)
+        except Exception as e:
+            AuditLog.objects.create(
+                user_index=request.user,
+                audit_action='Create Document Share Approval',
+                audit_desc=f"Failed to create share approval: {str(e)}",
+                audit_status='Failed'
+            )
+            return Response({'detail': f'Failed to create approval request: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
+    
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def approve(self, request, pk=None):
+        """Approve a document share request"""
+        try:
+            from monitoring.models import Notification
+            
+            approval = self.get_object()
+            
+            # Check if user is authorized to approve
+            if approval.current_approver != request.user and approval.current_approver_org != request.user.org:
+                raise PermissionDenied('You are not authorized to approve this request.')
+            
+            if approval.approval_status != 'pending':
+                return Response({'detail': f'Request is already {approval.approval_status}.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            approval.approval_status = 'approved'
+            approval.approved_at = timezone.now()
+            approval.approved_by = request.user
+            approval.approval_note = request.data.get('approval_note', '')
+            
+            # If the document owner's org has a parent org, create a new approval for that parent
+            doc_owner_org = approval.doc.owning_org
+            if doc_owner_org.parent_org:
+                # Create approval request for parent org
+                parent_admin = CustomUser.objects.filter(
+                    org=doc_owner_org.parent_org,
+                    role_type='admin'
+                ).first()
+                
+                if parent_admin:
+                    # First, share the document with parent admin so they can view it
+                    DocumentShare.objects.get_or_create(
+                        doc=approval.doc,
+                        shared_by_user=approval.shared_by_user,
+                        shared_to_user=parent_admin,
+                        defaults={'share_msg': f'Escalated for approval: {approval.share_msg}'}
+                    )
+                    
+                    # Then create escalated approval request
+                    DocumentShareApproval.objects.create(
+                        doc=approval.doc,
+                        shared_by_user=approval.shared_by_user,
+                        shared_to_user=approval.shared_to_user,
+                        shared_to_org=approval.shared_to_org,
+                        current_approver=parent_admin,
+                        current_approver_org=doc_owner_org.parent_org,
+                        share_msg=approval.share_msg,
+                        approval_status='pending'
+                    )
+                    # Notify parent org admin
+                    approver_name = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.user_id
+                    Notification.objects.create(
+                        recipient_user=parent_admin,
+                        actor_user=request.user,
+                        doc=approval.doc,
+                        notif_msg=f"{approver_name} approved share of '{approval.doc.doc_name}' - now awaiting parent org approval",
+                        is_read=False
+                    )
+            else:
+                # No parent org, so this is the final approval - directly create the share
+                if approval.shared_to_user:
+                    DocumentShare.objects.create(
+                        doc=approval.doc,
+                        shared_by_user=approval.shared_by_user,
+                        shared_to_user=approval.shared_to_user,
+                        share_msg=approval.share_msg
+                    )
+                    # Notify the recipient that they received the document
+                    approver_name = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.user_id
+                    Notification.objects.create(
+                        recipient_user=approval.shared_to_user,
+                        actor_user=request.user,
+                        doc=approval.doc,
+                        notif_msg=f"{approver_name} approved sharing of '{approval.doc.doc_name}' with you",
+                        is_read=False
+                    )
+                
+                # Also notify the child org admin (who approved it at their level)
+                child_org = approval.doc.owning_org
+                if child_org and child_org != request.user.org:
+                    child_org_admin = CustomUser.objects.filter(
+                        org=child_org,
+                        role_type='admin'
+                    ).first()
+                    if child_org_admin:
+                        approver_name = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.user_id
+                        Notification.objects.create(
+                            recipient_user=child_org_admin,
+                            actor_user=request.user,
+                            doc=approval.doc,
+                            notif_msg=f"{approver_name} completed final approval for '{approval.doc.doc_name}'",
+                            is_read=False
+                        )
+            
+            approval.save()
+            
+            # Notify the requester
+            approver_name = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.user_id
+            Notification.objects.create(
+                recipient_user=approval.shared_by_user,
+                actor_user=request.user,
+                doc=approval.doc,
+                notif_msg=f"{approver_name} approved your share request for '{approval.doc.doc_name}'",
+                is_read=False
+            )
+            
+            # Log the approval
+            AuditLog.objects.create(
+                user_index=request.user,
+                audit_action='Approve Document Share',
+                audit_desc=f"Approved share of document '{approval.doc.doc_name}'",
+                audit_status='Success'
+            )
+            
+            return Response(DocumentShareApprovalSerializer(approval).data, status=status.HTTP_200_OK)
+        except Exception as e:
+            AuditLog.objects.create(
+                user_index=request.user,
+                audit_action='Approve Document Share',
+                audit_desc=f"Failed to approve share: {str(e)}",
+                audit_status='Failed'
+            )
+            raise
+    
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def disapprove(self, request, pk=None):
+        """Disapprove a document share request"""
+        try:
+            from monitoring.models import Notification
+            
+            approval = self.get_object()
+            
+            # Check if user is authorized to disapprove
+            if approval.current_approver != request.user and approval.current_approver_org != request.user.org:
+                raise PermissionDenied('You are not authorized to disapprove this request.')
+            
+            if approval.approval_status != 'pending':
+                return Response({'detail': f'Request is already {approval.approval_status}.'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            approval.approval_status = 'disapproved'
+            approval.approved_at = timezone.now()
+            approval.approved_by = request.user
+            approval.approval_note = request.data.get('approval_note', '')
+            approval.save()
+            
+            # Notify the requester about disapproval
+            approver_name = f"{request.user.first_name} {request.user.last_name}".strip() or request.user.user_id
+            Notification.objects.create(
+                recipient_user=approval.shared_by_user,
+                actor_user=request.user,
+                doc=approval.doc,
+                notif_msg=f"{approver_name} rejected your share request for '{approval.doc.doc_name}'",
+                is_read=False
+            )
+            
+            # Log the disapproval
+            AuditLog.objects.create(
+                user_index=request.user,
+                audit_action='Disapprove Document Share',
+                audit_desc=f"Disapproved share of document '{approval.doc.doc_name}'",
+                audit_status='Success'
+            )
+            
+            return Response(DocumentShareApprovalSerializer(approval).data, status=status.HTTP_200_OK)
+        except Exception as e:
+            AuditLog.objects.create(
+                user_index=request.user,
+                audit_action='Disapprove Document Share',
+                audit_desc=f"Failed to disapprove share: {str(e)}",
                 audit_status='Failed'
             )
             raise
