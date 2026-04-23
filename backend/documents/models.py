@@ -56,6 +56,30 @@ class DocumentShare(models.Model):
     class Meta:
         db_table = 'document_shares'
 
+class DocumentShareApproval(models.Model):
+    APPROVAL_STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('disapproved', 'Disapproved'),
+    ]
+    
+    approval_id = models.AutoField(primary_key=True)
+    doc = models.ForeignKey(Document, on_delete=models.CASCADE, related_name='share_approvals')
+    shared_by_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='approval_requests_sent')
+    shared_to_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name='approval_requests_received')
+    shared_to_org = models.ForeignKey('authenticator.Organization', on_delete=models.CASCADE, null=True, blank=True, related_name='approval_requests_received_org')
+    approval_status = models.CharField(max_length=20, choices=APPROVAL_STATUS_CHOICES, default='pending')
+    current_approver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='pending_approvals')
+    current_approver_org = models.ForeignKey('authenticator.Organization', on_delete=models.SET_NULL, null=True, blank=True, related_name='pending_org_approvals')
+    share_msg = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='approvals_given')
+    approval_note = models.TextField(blank=True, null=True)
+
+    class Meta:
+        db_table = 'document_share_approvals'
+
 class FolderShare(models.Model):
     share_id = models.AutoField(primary_key=True)
     folder = models.ForeignKey(Folder, on_delete=models.CASCADE, related_name='org_shares')

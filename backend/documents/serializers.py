@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Document, DocumentShare, OcrData, Folder, FolderShare, Category, DocumentCategory
+from .models import Document, DocumentShare, DocumentShareApproval, OcrData, Folder, FolderShare, Category, DocumentCategory
 from authenticator.serializers import UserSerializer
 
 
@@ -133,6 +133,24 @@ class DocumentShareSerializer(serializers.ModelSerializer):
         model = DocumentShare
         fields = ['share_id', 'doc', 'doc_name', 'share_msg', 'shared_by_user', 'shared_by', 'shared_to_user', 'shared_to', 'share_timestamp']
         read_only_fields = ['share_id', 'share_timestamp', 'shared_by_user', 'shared_by', 'shared_to']
+
+
+class DocumentShareApprovalSerializer(serializers.ModelSerializer):
+    shared_by = serializers.CharField(source='shared_by_user.user_id', read_only=True)
+    shared_to = serializers.CharField(source='shared_to_user.user_id', read_only=True, allow_null=True)
+    shared_to_org_name = serializers.CharField(source='shared_to_org.org_name', read_only=True, allow_null=True)
+    doc_name = serializers.CharField(source='doc.doc_name', read_only=True)
+    current_approver_name = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = DocumentShareApproval
+        fields = ['approval_id', 'doc', 'doc_name', 'shared_by_user', 'shared_by', 'shared_to_user', 'shared_to', 'shared_to_org', 'shared_to_org_name', 'approval_status', 'current_approver', 'current_approver_name', 'current_approver_org', 'share_msg', 'approval_note', 'created_at', 'approved_at', 'approved_by']
+        read_only_fields = ['approval_id', 'created_at', 'approved_at', 'approved_by', 'shared_by_user', 'shared_by', 'current_approver']
+    
+    def get_current_approver_name(self, obj):
+        if obj.current_approver:
+            return f"{obj.current_approver.first_name} {obj.current_approver.last_name}"
+        return None
 
 
 class FolderShareSerializer(serializers.ModelSerializer):
